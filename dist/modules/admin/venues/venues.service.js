@@ -387,7 +387,7 @@ async function updateVenue(id, body) {
     const allowed = [
         "firstName", "lastName", "phone", "venueName", "venueCity", "venueState",
         "venueCountry", "venueAddress", "maxCapacity", "totalHalls", "isActive", "isVerified",
-        "venueWebsite", "venueDescription", "amenities",
+        "venueWebsite", "venueDescription", "amenities", "meetingSpaces",
     ];
     const data = {};
     for (const k of allowed) {
@@ -413,7 +413,9 @@ async function updateVenue(id, body) {
         const imgs = Array.isArray(body.venueImages)
             ? body.venueImages.map((v) => String(v ?? "").trim()).filter(Boolean)
             : [];
-        const avatar = data.avatar ?? existing.avatar;
+        const avatar = Object.prototype.hasOwnProperty.call(data, "avatar")
+            ? data.avatar
+            : existing.avatar;
         if (avatar && !imgs.includes(avatar)) {
             imgs.unshift(avatar);
         }
