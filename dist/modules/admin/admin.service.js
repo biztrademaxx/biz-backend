@@ -160,42 +160,51 @@ function mapAdminStatusFilter(status) {
     }
 }
 function applyAdminEventTabFilter(where, tab) {
-    const key = (tab || "all").trim().toLowerCase();
-    if (!key || key === "all" || key === "send-email")
+    const keys = [
+        ...new Set((tab || "all")
+            .split(",")
+            .map((key) => key.trim().toLowerCase())
+            .filter(Boolean)),
+    ];
+    if (keys.length === 0 || (keys.length === 1 && (keys[0] === "all" || keys[0] === "send-email")))
         return;
     const { startOfToday, endOfToday } = adminEventDayBounds();
-    switch (key) {
-        case "featured":
-            where.isFeatured = true;
-            break;
-        case "pending":
-            where.status = client_1.EventStatus.PENDING_APPROVAL;
-            break;
-        case "approved":
-            where.status = client_1.EventStatus.PUBLISHED;
-            break;
-        case "ended":
-            where.endDate = { lt: startOfToday };
-            break;
-        case "live":
-            where.startDate = { lte: endOfToday };
-            where.endDate = { gte: startOfToday };
-            break;
-        case "upcoming":
-            where.startDate = { gt: endOfToday };
-            break;
-        case "flagged":
-            where.status = client_1.EventStatus.CANCELLED;
-            break;
-        case "vip":
-            where.isVIP = true;
-            break;
-        case "verified":
-            where.isVerified = true;
-            break;
-        default:
-            break;
+    const filters = [];
+    for (const key of keys) {
+        switch (key) {
+            case "featured":
+                filters.push({ isFeatured: true });
+                break;
+            case "pending":
+                filters.push({ status: client_1.EventStatus.PENDING_APPROVAL });
+                break;
+            case "approved":
+                filters.push({ status: client_1.EventStatus.PUBLISHED });
+                break;
+            case "ended":
+                filters.push({ endDate: { lt: startOfToday } });
+                break;
+            case "live":
+                filters.push({ startDate: { lte: endOfToday }, endDate: { gte: startOfToday } });
+                break;
+            case "upcoming":
+                filters.push({ startDate: { gt: endOfToday } });
+                break;
+            case "flagged":
+                filters.push({ status: client_1.EventStatus.CANCELLED });
+                break;
+            case "vip":
+                filters.push({ isVIP: true });
+                break;
+            case "verified":
+                filters.push({ isVerified: true });
+                break;
+            default:
+                break;
+        }
     }
+    if (filters.length > 0)
+        where.AND = filters;
 }
 function applyAdminCountryFilter(where, country) {
     const name = (country || "").trim();
