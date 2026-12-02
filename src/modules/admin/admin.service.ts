@@ -6,6 +6,7 @@ import {
   CACHE_KEYS,
   CACHE_TTL,
   invalidateEventCaches,
+  invalidateOrganizerCaches,
   invalidateVenueCaches,
 } from "../../config/redis";
 import { EventStatus } from "@prisma/client";
@@ -710,6 +711,7 @@ export async function adminUpdateEvent(
     await invalidateVenueCaches();
   }
   if (organizerChanged) {
+    await invalidateOrganizerCaches();
     await refreshEventSearchStats(id).catch((error) => console.error("Could not refresh reassigned event ranking:", error));
   }
 
@@ -768,7 +770,7 @@ export async function adminVerifyEvent(
 export async function adminDeleteEvent(id: string) {
   const existing = await prisma.event.findUnique({
     where: { id },
-    select: { id: true, slug: true },
+    select: { id: true, slug: true, organizerId: true },
   });
 
   if (!existing) {
@@ -780,6 +782,7 @@ export async function adminDeleteEvent(id: string) {
   });
 
   await invalidateEventCaches({ slug: existing.slug, id: existing.id });
+  await invalidateOrganizerCaches({ id: existing.organizerId });
   return { deleted: true as const };
 }
 

@@ -454,9 +454,19 @@ async function bulkApproveOrganizers(input) {
     return { approvedCount: result.count };
 }
 async function deleteOrganizer(id) {
-    const existing = await prisma_1.default.user.findFirst({ where: { id, role: ROLE } });
+    const existing = await prisma_1.default.user.findFirst({
+        where: { id, role: ROLE },
+        select: {
+            id: true,
+            _count: { select: { organizedEvents: true } },
+        },
+    });
     if (!existing)
         return null;
+    const eventCount = existing._count.organizedEvents;
+    if (eventCount > 0) {
+        return { deleted: false, reason: "HAS_EVENTS", eventCount };
+    }
     await prisma_1.default.user.delete({ where: { id } });
     await (0, redis_1.invalidateOrganizerCaches)({ id });
     await (0, redis_1.invalidateAdminOrganizerCaches)();

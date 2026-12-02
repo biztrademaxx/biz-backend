@@ -8,6 +8,7 @@ import {
   eventsListCacheKey,
   eventsStatsCacheKey,
   invalidateEventCaches,
+  invalidateOrganizerCaches,
   searchCacheKey,
 } from "../../config/redis";
 import { applyPostponedOnOrganizerDateChange } from "./event-schedule";
@@ -2461,5 +2462,6 @@ export async function deleteEventByOrganizer(organizerId: string, eventId: strin
     data: { totalEvents: { decrement: 1 } },
   });
   await invalidateEventCaches({ slug: existingEvent.slug, id: existingEvent.id });
+  await invalidateOrganizerCaches({ id: organizerId });
   return { deleted: true };
 }

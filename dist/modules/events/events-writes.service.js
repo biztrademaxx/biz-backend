@@ -733,6 +733,7 @@ async function createEventAdmin(params) {
         },
     });
     await (0, redis_1.invalidateEventCaches)({ slug: createdEvent.slug, id: createdEvent.id });
+    await (0, redis_1.invalidateOrganizerCaches)({ id: createdEvent.organizerId });
     if ((createdEvent.speakerSessions?.length ?? 0) > 0) {
         await (0, redis_1.invalidateSpeakerCaches)();
     }

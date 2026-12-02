@@ -673,6 +673,7 @@ async function adminUpdateEvent(id, data) {
         await (0, redis_1.invalidateVenueCaches)();
     }
     if (organizerChanged) {
+        await (0, redis_1.invalidateOrganizerCaches)();
         await (0, event_ranking_service_1.refreshEventSearchStats)(id).catch((error) => console.error("Could not refresh reassigned event ranking:", error));
     }
     await (0, redis_1.invalidateEventCaches)({ slug: event.slug, id: event.id });
@@ -720,7 +721,7 @@ async function adminVerifyEvent(eventId, params) {
 async function adminDeleteEvent(id) {
     const existing = await prisma_1.default.event.findUnique({
         where: { id },
-        select: { id: true, slug: true },
+        select: { id: true, slug: true, organizerId: true },
     });
     if (!existing) {
         return { error: "NOT_FOUND" };
@@ -729,6 +730,7 @@ async function adminDeleteEvent(id) {
         where: { id },
     });
     await (0, redis_1.invalidateEventCaches)({ slug: existing.slug, id: existing.id });
+    await (0, redis_1.invalidateOrganizerCaches)({ id: existing.organizerId });
     return { deleted: true };
 }
 async function adminApproveEvent(eventId, adminId) {

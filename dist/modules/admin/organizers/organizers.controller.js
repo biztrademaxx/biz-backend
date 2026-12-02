@@ -173,6 +173,9 @@ async function remove(req, res) {
         const result = await service.deleteOrganizer(req.params.id);
         if (!result)
             return (0, admin_response_1.sendError)(res, 404, "Organizer not found");
+        if (!result.deleted) {
+            return (0, admin_response_1.sendError)(res, 409, `This organizer has ${result.eventCount} event(s) and cannot be deleted. Delete or reassign the events first.`);
+        }
         return (0, admin_response_1.sendOne)(res, result);
     }
     catch (e) {

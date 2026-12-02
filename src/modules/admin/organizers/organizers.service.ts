@@ -533,12 +533,23 @@ export async function bulkApproveOrganizers(input: {
 }
 
 export async function deleteOrganizer(id: string) {
-  const existing = await prisma.user.findFirst({ where: { id, role: ROLE } });
+  const existing = await prisma.user.findFirst({
+    where: { id, role: ROLE },
+    select: {
+      id: true,
+      _count: { select: { organizedEvents: true } },
+    },
+  });
   if (!existing) return null;
+  const eventCount = existing._count.organizedEvents;
+  if (eventCount > 0) {
+    return { deleted: false as const, reason: "HAS_EVENTS" as const, eventCount };
+  }
+
   await prisma.user.delete({ where: { id } });
   await invalidateOrganizerCaches({ id });
   await invalidateAdminOrganizerCaches();
-  return { deleted: true };
+  return { deleted: true as const };
 }
 
 export async function sendOrganizerAccountEmail(input: { organizerId?: string; organizerEmail?: string }) {

@@ -2167,5 +2167,6 @@ async function deleteEventByOrganizer(organizerId, eventId) {
         data: { totalEvents: { decrement: 1 } },
     });
     await (0, redis_1.invalidateEventCaches)({ slug: existingEvent.slug, id: existingEvent.id });
+    await (0, redis_1.invalidateOrganizerCaches)({ id: organizerId });
     return { deleted: true };
 }
