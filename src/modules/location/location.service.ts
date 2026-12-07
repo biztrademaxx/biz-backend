@@ -23,15 +23,14 @@ async function mapInBatches<T, R>(items: readonly T[], batchSize: number, fn: (i
 /** Max concurrent `event.count` queries per public location handler (keep below pool size). */
 const EVENT_COUNT_BATCH_SIZE = 3;
 
-/** Venue-country match aligned with admin `countries.service` `listCountries` (includeCounts). */
+/** Match complete venue-country values; substring codes can match unrelated countries (e.g. US in Australia). */
 async function countEventsForCountryVenue(country: { name: string; code: string }): Promise<number> {
   return prisma.event.count({
     where: {
       venue: {
         OR: [
-          { venueCountry: country.name },
-          { venueCountry: { contains: country.name, mode: "insensitive" } },
-          { venueCountry: { contains: country.code, mode: "insensitive" } },
+          { venueCountry: { equals: country.name, mode: "insensitive" } },
+          { venueCountry: { equals: country.code, mode: "insensitive" } },
         ],
       },
     },
