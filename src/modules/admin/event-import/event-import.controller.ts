@@ -17,11 +17,15 @@ export async function postEventImportHandler(req: Request, res: Response) {
     const role =
       auth.role === "SUB_ADMIN" ? ("SUB_ADMIN" as const) : ("SUPER_ADMIN" as const);
 
+    const allowUnmatchedVenue =
+      String(req.body?.allowUnmatchedVenue ?? "").trim().toLowerCase() === "true";
+
     const { jobId } = await createImportJob({
       buffer: file.buffer,
       fileName: file.originalname || "import.xlsx",
       createdByAdminId: auth.sub,
       createdByAdminRole: role,
+      allowUnmatchedVenue,
     });
 
     await prisma.adminLog.create({

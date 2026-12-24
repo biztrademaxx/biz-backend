@@ -41,6 +41,7 @@ exports.cleanPhone = cleanPhone;
 exports.parseArray = parseArray;
 exports.parseWorkbookToRows = parseWorkbookToRows;
 exports.resolveOrganizerForImport = resolveOrganizerForImport;
+exports.resolveVenueFromRow = resolveVenueFromRow;
 exports.createImportJob = createImportJob;
 exports.getImportJob = getImportJob;
 /**
@@ -215,13 +216,26 @@ async function resolveOrganizerForImport(row) {
     }
     throw new Error(`ORGANIZER_NOT_FOUND: no organizer matched${hasValidEmail ? ` email "${orgEmailRaw}"` : ""}${hasValidEmail && orgName ? " or" : ""}${orgName ? ` organization name "${orgName}"` : ""}`);
 }
-async function resolveVenueFromRow(row) {
-    const venueIdRaw = row.venueId ? String(row.venueId).trim() : "";
-    const venueName = row.venueName ? String(row.venueName).trim() : "";
-    const venueEmailRaw = row.venueEmail ? String(row.venueEmail).trim() : "";
-    if (!venueIdRaw && !venueName && !venueEmailRaw)
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function normalizeVenueField(value) {
+    return String(value ?? "").trim().replace(/\s+/g, " ");
+}
+function firstListValue(value) {
+    return parseArray(value)[0] ?? "";
+}
+async function resolveVenueFromRow(row, options = {}) {
+    const allowUnmatchedVenue = options.allowUnmatchedVenue === true;
+    const venueIdRaw = normalizeVenueField(row.venueId);
+    const venueEmailRaw = normalizeVenueField(row.venueEmail).toLowerCase();
+    const venueName = normalizeVenueField(row.venueName);
+    const venueCity = normalizeVenueField(row.venueCity ?? row.city ?? row.cityName ?? firstListValue(row.cityNames));
+    const venueAddress = normalizeVenueField(row.venueAddress ?? row.address);
+    const venueCountry = normalizeVenueField(row.venueCountry ?? row.country ?? row.countryName ?? firstListValue(row.countryNames));
+    if (!venueIdRaw && !venueEmailRaw && !venueName) {
         return null;
-    if (venueIdRaw) {
+    }
+    // 1. Existing venueId
+    if (venueIdRaw && UUID_RE.test(venueIdRaw)) {
         const byId = await prisma_1.default.user.findFirst({
             where: { id: venueIdRaw, role: "VENUE_MANAGER" },
             select: { id: true },
@@ -229,23 +243,74 @@ async function resolveVenueFromRow(row) {
         if (byId?.id)
             return byId.id;
     }
+    // 2. Exact normalized venue email
     if (venueEmailRaw) {
-        const byEmail = await prisma_1.default.user.findFirst({
-            where: { role: "VENUE_MANAGER", email: venueEmailRaw.toLowerCase() },
+        const byEmail = await prisma_1.default.user.findMany({
+            where: {
+                role: "VENUE_MANAGER",
+                OR: [
+                    { email: { equals: venueEmailRaw, mode: "insensitive" } },
+                    { venueEmail: { equals: venueEmailRaw, mode: "insensitive" } },
+                ],
+            },
             select: { id: true },
+            take: 2,
         });
-        if (byEmail?.id)
-            return byEmail.id;
+        if (byEmail.length > 1) {
+            throw new Error(`VENUE_MULTIPLE_MATCHES (needs review): multiple venues match email "${venueEmailRaw}"`);
+        }
+        if (byEmail.length === 1)
+            return byEmail[0].id;
     }
-    if (venueName) {
-        const byName = await prisma_1.default.user.findFirst({
-            where: { role: "VENUE_MANAGER", venueName: { equals: venueName, mode: "insensitive" } },
+    // 3. Exact normalized venue name + city
+    if (venueName && venueCity) {
+        const byNameCity = await prisma_1.default.user.findMany({
+            where: {
+                role: "VENUE_MANAGER",
+                venueName: { equals: venueName, mode: "insensitive" },
+                venueCity: { equals: venueCity, mode: "insensitive" },
+            },
             select: { id: true },
+            take: 2,
         });
-        if (byName?.id)
-            return byName.id;
+        if (byNameCity.length > 1) {
+            throw new Error(`VENUE_MULTIPLE_MATCHES (needs review): multiple venues match name "${venueName}" and city "${venueCity}"`);
+        }
+        if (byNameCity.length === 1)
+            return byNameCity[0].id;
     }
-    throw new Error(`Venue not found for provided identifier${venueName ? ` (name: ${venueName})` : ""}${venueEmailRaw ? ` (email: ${venueEmailRaw})` : ""}`);
+    // 4. Venue name + address + country
+    if (venueName && venueAddress && venueCountry) {
+        const byNameAddressCountry = await prisma_1.default.user.findMany({
+            where: {
+                role: "VENUE_MANAGER",
+                venueName: { equals: venueName, mode: "insensitive" },
+                venueAddress: { equals: venueAddress, mode: "insensitive" },
+                venueCountry: { equals: venueCountry, mode: "insensitive" },
+            },
+            select: { id: true },
+            take: 2,
+        });
+        if (byNameAddressCountry.length > 1) {
+            throw new Error(`VENUE_MULTIPLE_MATCHES (needs review): multiple venues match name "${venueName}", address "${venueAddress}", and country "${venueCountry}"`);
+        }
+        if (byNameAddressCountry.length === 1)
+            return byNameAddressCountry[0].id;
+    }
+    if (allowUnmatchedVenue) {
+        return null;
+    }
+    const details = [
+        venueIdRaw ? `id: ${venueIdRaw}` : "",
+        venueEmailRaw ? `email: ${venueEmailRaw}` : "",
+        venueName ? `name: ${venueName}` : "",
+        venueCity ? `city: ${venueCity}` : "",
+        venueAddress ? `address: ${venueAddress}` : "",
+        venueCountry ? `country: ${venueCountry}` : "",
+    ]
+        .filter(Boolean)
+        .join(", ");
+    throw new Error(`VENUE_NOT_FOUND (needs review): no venue matched${details ? ` (${details})` : ""}`);
 }
 function buildSpeakerSessions(row, start) {
     const emails = parseArray(row.speakerEmails, "|");
@@ -378,13 +443,15 @@ async function createImportJob(params) {
             createdByAdminRole: params.createdByAdminRole ?? "SUPER_ADMIN",
         },
     });
-    void runImportJob(job.id).catch((e) => {
+    void runImportJob(job.id, {
+        allowUnmatchedVenue: params.allowUnmatchedVenue === true,
+    }).catch((e) => {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars no-console 
         console.error("[event-import] job failed", job.id, e);
     });
     return { jobId: job.id };
 }
-async function runImportJob(jobId) {
+async function runImportJob(jobId, options = {}) {
     const job = await prisma_1.default.eventImportJob.findUnique({ where: { id: jobId } });
     if (!job || !job.rowsPayload)
         return;
@@ -427,14 +494,9 @@ async function runImportJob(jobId) {
             }
             const organizer = await resolveOrganizerForImport(row);
             const organizerWasNew = false;
-            let venueId = null;
-            try {
-                venueId = await resolveVenueFromRow(row);
-            }
-            catch (ve) {
-                // eslint-disable-next-line no-console
-                console.warn(`[event-import] row ${rowNum} venue skipped:`, ve?.message);
-            }
+            const venueId = await resolveVenueFromRow(row, {
+                allowUnmatchedVenue: options.allowUnmatchedVenue === true,
+            });
             const body = await rowToEventBody(row, organizer.id, venueId, dateOrder);
             body.organizerId = organizer.id;
             const result = await (0, events_writes_service_1.createEventAdmin)({

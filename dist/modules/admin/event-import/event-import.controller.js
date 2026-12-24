@@ -18,11 +18,13 @@ async function postEventImportHandler(req, res) {
             return res.status(400).json({ success: false, error: "No file uploaded (use field name: file)" });
         }
         const role = auth.role === "SUB_ADMIN" ? "SUB_ADMIN" : "SUPER_ADMIN";
+        const allowUnmatchedVenue = String(req.body?.allowUnmatchedVenue ?? "").trim().toLowerCase() === "true";
         const { jobId } = await (0, event_import_service_1.createImportJob)({
             buffer: file.buffer,
             fileName: file.originalname || "import.xlsx",
             createdByAdminId: auth.sub,
             createdByAdminRole: role,
+            allowUnmatchedVenue,
         });
         await prisma_1.default.adminLog.create({
             data: {
