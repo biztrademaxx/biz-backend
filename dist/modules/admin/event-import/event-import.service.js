@@ -40,10 +40,11 @@ exports.parseDateString = void 0;
 exports.cleanPhone = cleanPhone;
 exports.parseArray = parseArray;
 exports.parseWorkbookToRows = parseWorkbookToRows;
+exports.resolveOrganizerForImport = resolveOrganizerForImport;
 exports.createImportJob = createImportJob;
 exports.getImportJob = getImportJob;
 /**
- * Bulk event import from CSV/TSV/XLSX — uses createEventAdmin + findOrCreateUser from events-writes.
+ * Bulk event import from CSV/TSV/XLSX — uses createEventAdmin from events-writes.
  */
 const crypto_1 = require("crypto");
 const XLSX = __importStar(require("xlsx"));
@@ -172,6 +173,47 @@ function parseWorkbookToRows(buffer, _fileName) {
             rows.push(row);
     }
     return rows;
+}
+async function resolveOrganizerForImport(row) {
+    const orgEmailRaw = String(row.organizerEmail ?? "").trim().toLowerCase();
+    const orgName = String(row.organizerName ?? "").trim();
+    const hasValidEmail = Boolean(orgEmailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(orgEmailRaw));
+    if (!hasValidEmail && !orgName) {
+        throw new Error("Provide organizerEmail or organizerName");
+    }
+    if (hasValidEmail) {
+        const emailMatches = await prisma_1.default.user.findMany({
+            where: {
+                role: "ORGANIZER",
+                email: { equals: orgEmailRaw, mode: "insensitive" },
+            },
+            select: { id: true, email: true },
+            take: 2,
+        });
+        if (emailMatches.length > 1) {
+            throw new Error(`ORGANIZER_MULTIPLE_MATCHES (needs review): multiple organizers match email "${orgEmailRaw}"`);
+        }
+        if (emailMatches.length === 1) {
+            return { id: emailMatches[0].id, email: emailMatches[0].email ?? orgEmailRaw };
+        }
+    }
+    if (orgName) {
+        const nameMatches = await prisma_1.default.user.findMany({
+            where: {
+                role: "ORGANIZER",
+                organizationName: { equals: orgName, mode: "insensitive" },
+            },
+            select: { id: true, email: true },
+            take: 2,
+        });
+        if (nameMatches.length > 1) {
+            throw new Error(`ORGANIZER_MULTIPLE_MATCHES (needs review): multiple organizers match organization name "${orgName}"`);
+        }
+        if (nameMatches.length === 1) {
+            return { id: nameMatches[0].id, email: nameMatches[0].email ?? "" };
+        }
+    }
+    throw new Error(`ORGANIZER_NOT_FOUND: no organizer matched${hasValidEmail ? ` email "${orgEmailRaw}"` : ""}${hasValidEmail && orgName ? " or" : ""}${orgName ? ` organization name "${orgName}"` : ""}`);
 }
 async function resolveVenueFromRow(row) {
     const venueIdRaw = row.venueId ? String(row.venueId).trim() : "";
@@ -383,55 +425,8 @@ async function runImportJob(jobId) {
                 seenDuplicateKeys.add(dupKey);
                 throw new Error((0, event_import_dedupe_1.duplicateSkipMessage)(dupFp, "database"));
             }
-            const orgEmailRaw = String(row.organizerEmail ?? "").trim().toLowerCase();
-            const orgName = String(row.organizerName ?? "").trim();
-            let organizer;
-            let organizerWasNew = false;
-            if (orgEmailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(orgEmailRaw)) {
-                const first = (orgName || "Organizer").split(" ")[0] || "Organizer";
-                const last = (orgName || "Organizer").split(" ").slice(1).join(" ") || "";
-                const out = await (0, events_writes_service_1.findOrCreateUser)({
-                    email: orgEmailRaw,
-                    role: "ORGANIZER",
-                    firstName: first,
-                    lastName: last,
-                });
-                organizer = { id: out.user.id, email: out.user.email ?? orgEmailRaw };
-                organizerWasNew = out.created;
-            }
-            else if (orgName) {
-                const syntheticEmail = `organizer-${slugBase(orgName)}-${(0, crypto_1.randomBytes)(3).toString("hex")}@import.local`;
-                const existingByName = await prisma_1.default.user.findFirst({
-                    where: {
-                        role: "ORGANIZER",
-                        OR: [
-                            { firstName: { equals: orgName.split(" ")[0] || orgName, mode: "insensitive" } },
-                            { organizationName: { equals: orgName, mode: "insensitive" } },
-                            { company: { equals: orgName, mode: "insensitive" } },
-                        ],
-                    },
-                    select: { id: true, email: true },
-                });
-                if (existingByName) {
-                    organizer = { id: existingByName.id, email: existingByName.email ?? syntheticEmail };
-                }
-                else {
-                    const first = orgName.split(" ")[0] || "Organizer";
-                    const last = orgName.split(" ").slice(1).join(" ") || "";
-                    const out = await (0, events_writes_service_1.findOrCreateUser)({
-                        email: syntheticEmail,
-                        role: "ORGANIZER",
-                        firstName: first,
-                        lastName: last,
-                        company: orgName,
-                    });
-                    organizer = { id: out.user.id, email: out.user.email ?? syntheticEmail };
-                    organizerWasNew = out.created;
-                }
-            }
-            else {
-                throw new Error("Provide organizerEmail or organizerName");
-            }
+            const organizer = await resolveOrganizerForImport(row);
+            const organizerWasNew = false;
             let venueId = null;
             try {
                 venueId = await resolveVenueFromRow(row);
