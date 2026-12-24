@@ -1,10 +1,9 @@
 /**
  * Duplicate detection for bulk event import.
  *
- * Same spreadsheet row / existing event when:
- *   eventTitle (normalized) + startDate (spreadsheet calendar day) match
- * Venue is only used to allow a second edition on the same day at a *different* named venue.
- * Missing venue on either side still counts as a duplicate (typical re-upload).
+ * Same spreadsheet row / existing event when both:
+ *   eventTitle (normalized) + organizerName (normalized) match.
+ * If both match, skip uploading. Otherwise, upload proceeds.
  */
 import prisma from "../../../config/prisma";
 import {
@@ -56,6 +55,8 @@ function slugBase(s: string): string {
 export type ImportDuplicateFingerprint = {
   title: string;
   titleNorm: string;
+  organizerName: string;
+  organizerNameNorm: string;
   calendar: CalendarParts;
   calendarDay: string;
   startDate: Date;
@@ -70,6 +71,8 @@ export function buildImportDuplicateFingerprint(
 ): ImportDuplicateFingerprint {
   const title = String(row.eventTitle ?? "").trim();
   const titleNorm = normalizeImportLabel(title);
+  const organizerName = String(row.organizerName ?? "").trim();
+  const organizerNameNorm = normalizeImportLabel(organizerName);
   const calendar = calendarFromRow(row, dateOrder);
   const calendarDay = formatCalendarDay(calendar);
   const timeZone = parseImportTimezone(row.timezone);
@@ -80,6 +83,8 @@ export function buildImportDuplicateFingerprint(
   return {
     title,
     titleNorm,
+    organizerName,
+    organizerNameNorm,
     calendar,
     calendarDay,
     startDate,
@@ -90,12 +95,12 @@ export function buildImportDuplicateFingerprint(
 }
 
 export function duplicateKeyFromFingerprint(fp: ImportDuplicateFingerprint): string {
-  return `${fp.titleNorm}|${fp.calendarDay}|${fp.venueNameNorm}`;
+  return `${fp.titleNorm}|${fp.organizerNameNorm}`;
 }
 
 export function formatDuplicateKeyForMessage(fp: ImportDuplicateFingerprint): string {
-  const venuePart = fp.venueNameNorm ? fp.venueNameNorm : "(no venue)";
-  return `"${fp.title}" on ${formatCalendarParts(fp.calendar)} at ${venuePart}`;
+  const organizerPart = fp.organizerNameNorm ? fp.organizerName : "(no organizer)";
+  return `"${fp.title}" by "${organizerPart}"`;
 }
 
 /**
@@ -125,6 +130,13 @@ export function eventMatchesSpreadsheetDay(
   });
 }
 
+type ExistingOrganizerForDedupe = {
+  organizationName?: string | null;
+  company?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+};
+
 type ExistingEventForDedupe = {
   title: string;
   startDate: Date;
@@ -132,65 +144,76 @@ type ExistingEventForDedupe = {
   city?: string | null;
   slug?: string | null;
   venue?: { venueName?: string | null } | null;
+  organizer?: ExistingOrganizerForDedupe | null;
 };
+
+export function organizerNamesMatch(
+  organizer: ExistingOrganizerForDedupe | null | undefined,
+  incomingOrganizerNorm: string,
+): boolean {
+  if (!organizer) return false;
+  const fullName = [organizer.firstName, organizer.lastName].filter(Boolean).join(" ");
+  const candidates = [organizer.organizationName, organizer.company, fullName]
+    .map((v) => normalizeImportLabel(v))
+    .filter(Boolean);
+  if (!incomingOrganizerNorm) {
+    return candidates.length === 0;
+  }
+  return candidates.includes(incomingOrganizerNorm);
+}
 
 export function eventMatchesFingerprint(
   existing: ExistingEventForDedupe,
   fp: ImportDuplicateFingerprint,
 ): boolean {
   if (!titlesMatch(existing.title, fp.titleNorm)) return false;
-  if (!eventMatchesSpreadsheetDay(existing.startDate, existing.timezone, fp.calendar)) {
-    return false;
-  }
-  const existingVenue = normalizeImportLabel(existing.venue?.venueName) || normalizeImportLabel(existing.city);
-  const incomingVenue = fp.venueNameNorm || fp.cityNorm;
-  if (venuesAreDistinctEdition(incomingVenue, existingVenue)) return false;
+  if (!organizerNamesMatch(existing.organizer, fp.organizerNameNorm)) return false;
   return true;
 }
 
 /**
- * True if an event already exists for this spreadsheet row.
+ * True if an event already exists for this spreadsheet row
+ * (both event name and organizer name match).
  */
 export async function findExistingEventDuplicate(
   fp: ImportDuplicateFingerprint,
 ): Promise<boolean> {
   if (!fp.titleNorm) return false;
 
+  const select = {
+    title: true,
+    startDate: true,
+    timezone: true,
+    city: true,
+    slug: true,
+    venue: { select: { venueName: true } },
+    organizer: {
+      select: {
+        organizationName: true,
+        company: true,
+        firstName: true,
+        lastName: true,
+      },
+    },
+  } as const;
+
   if (fp.slug) {
     const bySlug = await prisma.event.findUnique({
       where: { slug: fp.slug },
-      select: {
-        title: true,
-        startDate: true,
-        timezone: true,
-        city: true,
-        slug: true,
-        venue: { select: { venueName: true } },
-      },
+      select,
     });
     if (bySlug && eventMatchesFingerprint(bySlug, fp)) return true;
   }
 
-  const dayStartUtc = Date.UTC(fp.calendar.year, fp.calendar.month - 1, fp.calendar.day);
-  const windowStart = new Date(dayStartUtc - 36 * 60 * 60 * 1000);
-  const windowEnd = new Date(dayStartUtc + 48 * 60 * 60 * 1000);
-
-  const titleToken = fp.titleNorm.split(" ").filter((w) => w.length >= 3)[0];
+  const titleToken = fp.titleNorm
+    .split(" ")
+    .filter((w) => w.length >= 3)
+    .sort((a, b) => b.length - a.length)[0];
   const candidates = await prisma.event.findMany({
-    where: {
-      startDate: { gte: windowStart, lt: windowEnd },
-      ...(titleToken
-        ? { title: { contains: titleToken, mode: "insensitive" } }
-        : { title: { equals: fp.title, mode: "insensitive" } }),
-    },
-    select: {
-      title: true,
-      startDate: true,
-      timezone: true,
-      city: true,
-      slug: true,
-      venue: { select: { venueName: true } },
-    },
+    where: titleToken
+      ? { title: { contains: titleToken, mode: "insensitive" } }
+      : { title: { equals: fp.title, mode: "insensitive" } },
+    select,
     take: 2000,
   });
 
@@ -204,9 +227,9 @@ export function duplicateSkipMessage(
 ): string {
   const base = formatDuplicateKeyForMessage(fp);
   if (reason === "spreadsheet") {
-    return `Duplicate (skipped) — same title, start date, and venue as another row in this file: ${base}${detail ? ` (${detail})` : ""}`;
+    return `Duplicate (skipped) — same event name and organizer name as another row in this file: ${base}${detail ? ` (${detail})` : ""}`;
   }
-  return `Duplicate (skipped) — event already exists in database: ${base}`;
+  return `Duplicate (skipped) — event with same event name and organizer name already exists in database: ${base}`;
 }
 
 /** @deprecated Use spreadsheet calendar day; kept for older tests. */

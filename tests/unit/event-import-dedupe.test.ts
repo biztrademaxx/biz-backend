@@ -13,9 +13,10 @@ describe("event-import dedupe", () => {
     expect(normalizeImportLabel("Tech-Expo!")).toBe("tech expo");
   });
 
-  it("treats same title+date+venue as one duplicate key", () => {
+  it("treats same eventTitle + organizerName as one duplicate key", () => {
     const row = {
       eventTitle: "Tech Expo",
+      organizerName: "Acme Events",
       startDate: "2025-05-01",
       startTime: "10:00",
       venueName: "Bangalore Expo",
@@ -24,117 +25,139 @@ describe("event-import dedupe", () => {
     const fp2 = buildImportDuplicateFingerprint({
       ...row,
       eventTitle: "  tech expo  ",
-      venueName: "bangalore expo",
+      organizerName: "  ACME EVENTS ",
+      startDate: "2026-06-01",
+      venueName: "Mumbai Expo",
     });
     expect(duplicateKeyFromFingerprint(fp1)).toBe(duplicateKeyFromFingerprint(fp2));
   });
 
-  it("keeps the spreadsheet calendar day for IST (not UTC)", () => {
+  it("allows same eventTitle with different organizerName", () => {
+    const orgA = duplicateKeyFromFingerprint(
+      buildImportDuplicateFingerprint({
+        eventTitle: "Tech Expo",
+        organizerName: "Acme Events",
+        startDate: "2025-05-01",
+      }),
+    );
+    const orgB = duplicateKeyFromFingerprint(
+      buildImportDuplicateFingerprint({
+        eventTitle: "Tech Expo",
+        organizerName: "Beta Events",
+        startDate: "2025-05-01",
+      }),
+    );
+    expect(orgA).not.toBe(orgB);
+  });
+
+  it("allows different eventTitle with same organizerName", () => {
+    const eventA = duplicateKeyFromFingerprint(
+      buildImportDuplicateFingerprint({
+        eventTitle: "Tech Expo",
+        organizerName: "Acme Events",
+        startDate: "2025-05-01",
+      }),
+    );
+    const eventB = duplicateKeyFromFingerprint(
+      buildImportDuplicateFingerprint({
+        eventTitle: "Auto Expo",
+        organizerName: "Acme Events",
+        startDate: "2025-05-01",
+      }),
+    );
+    expect(eventA).not.toBe(eventB);
+  });
+
+  it("matches existing database event when both title and organizer name match", () => {
     const fp = buildImportDuplicateFingerprint({
       eventTitle: "Tech Expo",
-      startDate: "01-08-2026",
-      startTime: "00:30",
-      timezone: "Asia/Kolkata",
-      venueName: "",
-    });
-    expect(fp.calendarDay).toBe("2026-08-01");
-    expect(duplicateKeyFromFingerprint(fp)).toContain("|2026-08-01|");
-  });
-
-  it("allows same title and venue on different start dates", () => {
-    const key2025 = duplicateKeyFromFingerprint(
-      buildImportDuplicateFingerprint({
-        eventTitle: "Tech Expo",
-        startDate: "2025-05-01",
-        venueName: "Bangalore Expo",
-      }),
-    );
-    const key2026 = duplicateKeyFromFingerprint(
-      buildImportDuplicateFingerprint({
-        eventTitle: "Tech Expo",
-        startDate: "2026-05-01",
-        venueName: "Bangalore Expo",
-      }),
-    );
-    expect(key2025).not.toBe(key2026);
-  });
-
-  it("allows same title and date at different venues", () => {
-    const bangalore = duplicateKeyFromFingerprint(
-      buildImportDuplicateFingerprint({
-        eventTitle: "Tech Expo",
-        startDate: "2025-05-01",
-        venueName: "Bangalore Expo",
-      }),
-    );
-    const mumbai = duplicateKeyFromFingerprint(
-      buildImportDuplicateFingerprint({
-        eventTitle: "Tech Expo",
-        startDate: "2025-05-01",
-        venueName: "Mumbai Expo",
-      }),
-    );
-    expect(bangalore).not.toBe(mumbai);
-    expect(
-      venuesAreDistinctEdition("bangalore expo", "mumbai expo"),
-    ).toBe(true);
-  });
-
-  it("treats missing venue as the same event on re-upload", () => {
-    expect(venuesAreDistinctEdition("bangalore expo", "")).toBe(false);
-    expect(venuesAreDistinctEdition("", "")).toBe(false);
-
-    const fp = buildImportDuplicateFingerprint({
-      eventTitle: "Tech Expo",
+      organizerName: "Acme Events",
       startDate: "2025-05-01",
-      startTime: "10:00",
-      timezone: "Asia/Kolkata",
-      venueName: "Bangalore Expo",
     });
-    const stored = new Date("2025-05-01T04:30:00.000Z");
+    expect(
+      eventMatchesFingerprint(
+        {
+          title: "  tech expo ",
+          startDate: new Date("2026-01-15T04:30:00.000Z"),
+          organizer: { organizationName: "ACME EVENTS" },
+        },
+        fp,
+      ),
+    ).toBe(true);
     expect(
       eventMatchesFingerprint(
         {
           title: "Tech Expo",
-          startDate: stored,
-          timezone: "Asia/Kolkata",
-          city: null,
-          venue: null,
+          startDate: new Date("2025-05-01T04:30:00.000Z"),
+          organizer: { company: "Acme Events" },
+        },
+        fp,
+      ),
+    ).toBe(true);
+    expect(
+      eventMatchesFingerprint(
+        {
+          title: "Tech Expo",
+          startDate: new Date("2025-05-01T04:30:00.000Z"),
+          organizer: { firstName: "Acme", lastName: "Events" },
         },
         fp,
       ),
     ).toBe(true);
   });
 
-  it("does not treat a different named venue as a duplicate", () => {
+  it("does not match when organizer name differs", () => {
     const fp = buildImportDuplicateFingerprint({
       eventTitle: "Tech Expo",
+      organizerName: "Acme Events",
       startDate: "2025-05-01",
-      startTime: "10:00",
-      timezone: "Asia/Kolkata",
-      venueName: "Bangalore Expo",
     });
     expect(
       eventMatchesFingerprint(
         {
           title: "Tech Expo",
           startDate: new Date("2025-05-01T04:30:00.000Z"),
-          timezone: "Asia/Kolkata",
-          venue: { venueName: "Mumbai Expo" },
+          organizer: { organizationName: "Beta Events" },
         },
         fp,
       ),
     ).toBe(false);
   });
 
-  it("uses the spreadsheet calendar day in the duplicate key", () => {
-    const d = new Date("2025-05-01T14:30:00.000Z");
+  it("does not match when event title differs", () => {
     const fp = buildImportDuplicateFingerprint({
-      eventTitle: "X",
-      startDate: d,
+      eventTitle: "Tech Expo",
+      organizerName: "Acme Events",
+      startDate: "2025-05-01",
+    });
+    expect(
+      eventMatchesFingerprint(
+        {
+          title: "Auto Expo",
+          startDate: new Date("2025-05-01T04:30:00.000Z"),
+          organizer: { organizationName: "Acme Events" },
+        },
+        fp,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the spreadsheet calendar day for IST (not UTC)", () => {
+    const fp = buildImportDuplicateFingerprint({
+      eventTitle: "Tech Expo",
+      organizerName: "Acme Events",
+      startDate: "01-08-2026",
+      startTime: "00:30",
+      timezone: "Asia/Kolkata",
       venueName: "",
     });
-    expect(duplicateKeyFromFingerprint(fp)).toContain("|2025-05-01|");
+    expect(fp.calendarDay).toBe("2026-08-01");
+  });
+
+  it("keeps venuesAreDistinctEdition helper behavior", () => {
+    expect(venuesAreDistinctEdition("bangalore expo", "mumbai expo")).toBe(true);
+    expect(venuesAreDistinctEdition("bangalore expo", "")).toBe(false);
+    expect(venuesAreDistinctEdition("", "")).toBe(false);
   });
 });
 
