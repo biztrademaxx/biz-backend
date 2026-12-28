@@ -476,6 +476,67 @@ export async function deleteVenue(id: string) {
   return { deleted: true };
 }
 
+export async function bulkDeleteVenuesWithoutEvents(ids: string[]): Promise<{
+  deletedCount: number;
+  skippedCount: number;
+  deletedIds: string[];
+  skippedVenues: Array<{ id: string; venueName: string; eventCount: number }>;
+}> {
+  const unique = [...new Set(ids.map((id) => String(id).trim()).filter(Boolean))];
+  if (unique.length === 0) {
+    throw new Error("ids is required");
+  }
+
+  const matched = await prisma.user.findMany({
+    where: { role: ROLE, id: { in: unique } },
+    select: {
+      id: true,
+      venueName: true,
+      firstName: true,
+      lastName: true,
+      _count: { select: { venueEvents: true } },
+    },
+  });
+
+  const deletableIds: string[] = [];
+  const skippedVenues: Array<{ id: string; venueName: string; eventCount: number }> = [];
+
+  for (const v of matched) {
+    const eventCount = v._count?.venueEvents ?? 0;
+    if (eventCount > 0) {
+      skippedVenues.push({
+        id: v.id,
+        venueName: v.venueName || `${v.firstName || ""} ${v.lastName || ""}`.trim() || "Unnamed Venue",
+        eventCount,
+      });
+    } else {
+      deletableIds.push(v.id);
+    }
+  }
+
+  let deletedCount = 0;
+  if (deletableIds.length > 0) {
+    const result = await prisma.user.deleteMany({
+      where: {
+        role: ROLE,
+        id: { in: deletableIds },
+        venueEvents: { none: {} },
+      },
+    });
+    deletedCount = result.count;
+    if (deletedCount > 0) {
+      await invalidateVenueCaches();
+    }
+  }
+
+  return {
+    deletedCount,
+    skippedCount: skippedVenues.length,
+    deletedIds: deletableIds,
+    skippedVenues,
+  };
+}
+
 export async function sendVenueAccountEmail(input: { venueId?: string; venueEmail?: string }) {
   const venueId = String(input.venueId ?? "").trim();
   const venueEmail = String(input.venueEmail ?? "").trim().toLowerCase();

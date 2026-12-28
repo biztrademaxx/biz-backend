@@ -1,7 +1,7 @@
 import type { AdminType, Prisma } from "@prisma/client";
 import prisma from "../../../config/prisma";
 import { parseWorkbookToRows } from "../event-import/event-import.service";
-import { createVenue, normalizeVenueName } from "../venues/venues.service";
+import { createVenue, normalizeVenueName, updateVenue } from "../venues/venues.service";
 
 type ImportError = { row: number; message: string };
 type ImportResult = {
@@ -423,6 +423,75 @@ export async function importOrganizersFromFile(params: {
   };
 }
 
+function parseOptionalBool(v: unknown): boolean | undefined {
+  const raw = str(v).toLowerCase();
+  if (!raw) return undefined;
+  if (["true", "1", "yes", "y"].includes(raw)) return true;
+  if (["false", "0", "no", "n"].includes(raw)) return false;
+  return undefined;
+}
+
+function parseOptionalCapacity(v: unknown): number | undefined {
+  const raw = str(v);
+  if (!raw) return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(`Invalid maxCapacity "${raw}"`);
+  }
+  return Math.floor(num);
+}
+
+type ExistingVenueRow = {
+  id: string;
+  email: string | null;
+  venueName: string | null;
+  venueImages: string[];
+  avatar: string | null;
+};
+
+type VenueImportFields = {
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  avatar?: string;
+  venueImages: string[];
+  venueName: string;
+  venueCity?: string;
+  venueState?: string;
+  venueCountry?: string;
+  venueAddress?: string;
+  maxCapacity?: number;
+  isActive?: boolean;
+};
+
+/** Only include permitted fields that had non-empty spreadsheet values. */
+export function buildVenueUpdatePayload(
+  existing: Pick<ExistingVenueRow, "venueImages" | "avatar">,
+  fields: VenueImportFields,
+): Record<string, unknown> {
+  const update: Record<string, unknown> = {};
+  if (fields.firstName) update.firstName = fields.firstName;
+  if (fields.lastName) update.lastName = fields.lastName;
+  if (fields.phone) update.phone = fields.phone;
+  if (fields.venueName) update.venueName = fields.venueName;
+  if (fields.venueCity) update.venueCity = fields.venueCity;
+  if (fields.venueState) update.venueState = fields.venueState;
+  if (fields.venueCountry) update.venueCountry = fields.venueCountry;
+  if (fields.venueAddress) update.venueAddress = fields.venueAddress;
+  if (fields.maxCapacity !== undefined) update.maxCapacity = fields.maxCapacity;
+  if (fields.isActive !== undefined) update.isActive = fields.isActive;
+  if (fields.avatar) update.avatar = fields.avatar;
+  if (fields.venueImages.length > 0) {
+    const existingImages = Array.isArray(existing.venueImages) ? existing.venueImages.filter(Boolean) : [];
+    const merged = [...existingImages];
+    for (const img of fields.venueImages) {
+      if (!merged.includes(img)) merged.push(img);
+    }
+    update.venueImages = merged;
+  }
+  return update;
+}
+
 export async function importVenuesFromFile(params: {
   buffer: Buffer;
   adminId?: string;
@@ -430,17 +499,63 @@ export async function importVenuesFromFile(params: {
 }): Promise<ImportResult> {
   const rows = parseWorkbookToRows(params.buffer, "venues-import");
   const errors: ImportError[] = [];
-  let successCount = 0;
+  let createdCount = 0;
+  let updatedCount = 0;
+  const seenEmails = new Set<string>();
   const seenVenueNames = new Set<string>();
+
+  const existingVenues = await prisma.user.findMany({
+    where: { role: "VENUE_MANAGER" },
+    select: {
+      id: true,
+      email: true,
+      venueName: true,
+      venueImages: true,
+      avatar: true,
+    },
+  });
+
+  const existingByEmail = new Map<string, ExistingVenueRow>();
+  const existingByName = new Map<string, ExistingVenueRow[]>();
+  const addVenueToNameMap = (venue: ExistingVenueRow) => {
+    const key = normalizeVenueName(venue.venueName);
+    if (!key) return;
+    const list = existingByName.get(key) ?? [];
+    list.push(venue);
+    existingByName.set(key, list);
+  };
+  const removeVenueFromNameMap = (venue: ExistingVenueRow) => {
+    const key = normalizeVenueName(venue.venueName);
+    if (!key) return;
+    const list = existingByName.get(key);
+    if (!list) return;
+    const filtered = list.filter((v) => v.id !== venue.id);
+    if (filtered.length > 0) existingByName.set(key, filtered);
+    else existingByName.delete(key);
+  };
+
+  for (const v of existingVenues) {
+    const em = str(v.email).toLowerCase();
+    if (em) existingByEmail.set(em, v);
+    addVenueToNameMap(v);
+  }
 
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
     const rowNo = index + 2;
     try {
-      const email = pickCell(row, "email", "Email");
+      const email = pickCell(row, "email", "Email").toLowerCase();
       const venueName = pickCell(row, "venueName", "Venue Name", "name");
       if (!email) throw new Error("email is required");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new Error(`Invalid email "${email}"`);
+      }
       if (!venueName) throw new Error("venueName is required");
+
+      if (seenEmails.has(email)) {
+        throw new Error(`Duplicate email in file: "${email}"`);
+      }
+      seenEmails.add(email);
 
       const venueNorm = normalizeVenueName(venueName);
       if (seenVenueNames.has(venueNorm)) {
@@ -448,27 +563,115 @@ export async function importVenuesFromFile(params: {
       }
       seenVenueNames.add(venueNorm);
 
-      const payload = {
-        email,
-        firstName: str(row.firstName || row.contactPerson || venueName) || "Venue",
-        lastName: str(row.lastName),
+      const logo = str(row.venueImage || row.logo || row.avatar);
+      const fields: VenueImportFields = {
+        firstName: str(row.firstName || row.contactPerson) || undefined,
+        lastName: str(row.lastName) || undefined,
         phone: str(row.phone || row.mobile) || undefined,
-        avatar: str(row.venueImage || row.logo || row.avatar) || undefined,
-        venueImages: [
-          str(row.venueImage || row.logo || row.avatar),
-          ...splitList(row.venueImages),
-        ].filter(Boolean),
+        avatar: logo || undefined,
+        venueImages: [logo, ...splitList(row.venueImages)].filter(Boolean),
         venueName,
         venueCity: str(row.venueCity || row.city) || undefined,
         venueState: str(row.venueState || row.state) || undefined,
         venueCountry: str(row.venueCountry || row.country) || undefined,
         venueAddress: str(row.venueAddress || row.address) || undefined,
-        maxCapacity: str(row.maxCapacity) ? Number(row.maxCapacity) : undefined,
-        isActive: asBool(row.isActive, true),
+        maxCapacity: parseOptionalCapacity(row.maxCapacity),
+        isActive: parseOptionalBool(row.isActive),
       };
 
-      const created = await createVenue(payload);
-      successCount += 1;
+      const matchedByEmail = existingByEmail.get(email);
+      const nameMatches = existingByName.get(venueNorm) ?? [];
+
+      // 1. Existing email: update permitted non-empty venue fields (never overwrite with blanks)
+      if (matchedByEmail) {
+        const conflictingByName = nameMatches.filter((v) => v.id !== matchedByEmail.id);
+        if (conflictingByName.length > 0) {
+          const conflictDesc = conflictingByName
+            .map((v) => v.email || v.id)
+            .join(", ");
+          throw new Error(
+            `VENUE_NAME_CONFLICT (needs review): venue name "${venueName}" already belongs to another venue (${conflictDesc})`,
+          );
+        }
+
+        const updatePayload = buildVenueUpdatePayload(matchedByEmail, fields);
+        if (Object.keys(updatePayload).length > 0) {
+          await updateVenue(matchedByEmail.id, updatePayload);
+          if (fields.venueName && normalizeVenueName(matchedByEmail.venueName) !== venueNorm) {
+            removeVenueFromNameMap(matchedByEmail);
+            matchedByEmail.venueName = fields.venueName;
+            addVenueToNameMap(matchedByEmail);
+          }
+          if (fields.avatar) matchedByEmail.avatar = fields.avatar;
+          if (Array.isArray(updatePayload.venueImages)) {
+            matchedByEmail.venueImages = updatePayload.venueImages as string[];
+          }
+        }
+        updatedCount += 1;
+
+        if (params.adminId) {
+          await prisma.adminLog.create({
+            data: {
+              adminId: params.adminId,
+              adminType: params.adminType ?? "SUPER_ADMIN",
+              action: "ADMIN_VENUE_BULK_UPDATED",
+              resource: "VENUE",
+              resourceId: matchedByEmail.id,
+              details: { email, venueName, updatedFields: Object.keys(updatePayload) },
+            },
+          });
+        }
+        continue;
+      }
+
+      // 2. Existing venue name (different/no email match): flag for review before updating
+      if (nameMatches.length > 0) {
+        const matchDesc = nameMatches.map((v) => v.email || v.id).join(", ");
+        throw new Error(
+          `VENUE_NAME_EXISTS (needs review): venue "${venueName}" already exists (${matchDesc}). Review before updating.`,
+        );
+      }
+
+      // Check email collision with non-venue account before creating
+      const otherRoleUser = await prisma.user.findFirst({
+        where: { email: { equals: email, mode: "insensitive" } },
+        select: { id: true, role: true },
+      });
+      if (otherRoleUser) {
+        throw new Error(
+          `VENUE_EMAIL_CONFLICT (needs review): email "${email}" already belongs to an account with role ${otherRoleUser.role}`,
+        );
+      }
+
+      // 3. New venue: create only after validation
+      const created = await createVenue({
+        email,
+        firstName: fields.firstName || venueName || "Venue",
+        lastName: fields.lastName || "",
+        phone: fields.phone,
+        avatar: fields.avatar,
+        venueImages: fields.venueImages,
+        venueName: fields.venueName,
+        venueCity: fields.venueCity,
+        venueState: fields.venueState,
+        venueCountry: fields.venueCountry,
+        venueAddress: fields.venueAddress,
+        maxCapacity: fields.maxCapacity,
+        isActive: fields.isActive ?? true,
+      });
+      createdCount += 1;
+
+      if (created?.id) {
+        const createdRow: ExistingVenueRow = {
+          id: created.id,
+          email,
+          venueName: fields.venueName,
+          venueImages: fields.venueImages,
+          avatar: fields.avatar ?? null,
+        };
+        existingByEmail.set(email, createdRow);
+        addVenueToNameMap(createdRow);
+      }
 
       if (params.adminId && created?.id) {
         await prisma.adminLog.create({
@@ -489,9 +692,9 @@ export async function importVenuesFromFile(params: {
 
   return {
     processed: rows.length,
-    successCount,
-    createdCount: successCount,
-    updatedCount: 0,
+    successCount: createdCount + updatedCount,
+    createdCount,
+    updatedCount,
     errorCount: errors.length,
     errors,
   };

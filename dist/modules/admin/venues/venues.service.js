@@ -11,6 +11,7 @@ exports.createVenue = createVenue;
 exports.updateVenue = updateVenue;
 exports.bulkApproveVenues = bulkApproveVenues;
 exports.deleteVenue = deleteVenue;
+exports.bulkDeleteVenuesWithoutEvents = bulkDeleteVenuesWithoutEvents;
 exports.sendVenueAccountEmail = sendVenueAccountEmail;
 const prisma_1 = __importDefault(require("../../../config/prisma"));
 const redis_1 = require("../../../config/redis");
@@ -449,6 +450,57 @@ async function deleteVenue(id) {
     await prisma_1.default.user.delete({ where: { id } });
     await (0, redis_1.invalidateVenueCaches)();
     return { deleted: true };
+}
+async function bulkDeleteVenuesWithoutEvents(ids) {
+    const unique = [...new Set(ids.map((id) => String(id).trim()).filter(Boolean))];
+    if (unique.length === 0) {
+        throw new Error("ids is required");
+    }
+    const matched = await prisma_1.default.user.findMany({
+        where: { role: ROLE, id: { in: unique } },
+        select: {
+            id: true,
+            venueName: true,
+            firstName: true,
+            lastName: true,
+            _count: { select: { venueEvents: true } },
+        },
+    });
+    const deletableIds = [];
+    const skippedVenues = [];
+    for (const v of matched) {
+        const eventCount = v._count?.venueEvents ?? 0;
+        if (eventCount > 0) {
+            skippedVenues.push({
+                id: v.id,
+                venueName: v.venueName || `${v.firstName || ""} ${v.lastName || ""}`.trim() || "Unnamed Venue",
+                eventCount,
+            });
+        }
+        else {
+            deletableIds.push(v.id);
+        }
+    }
+    let deletedCount = 0;
+    if (deletableIds.length > 0) {
+        const result = await prisma_1.default.user.deleteMany({
+            where: {
+                role: ROLE,
+                id: { in: deletableIds },
+                venueEvents: { none: {} },
+            },
+        });
+        deletedCount = result.count;
+        if (deletedCount > 0) {
+            await (0, redis_1.invalidateVenueCaches)();
+        }
+    }
+    return {
+        deletedCount,
+        skippedCount: skippedVenues.length,
+        deletedIds: deletableIds,
+        skippedVenues,
+    };
 }
 async function sendVenueAccountEmail(input) {
     const venueId = String(input.venueId ?? "").trim();

@@ -68,6 +68,25 @@ export async function bulkApprove(req: Request, res: Response) {
   }
 }
 
+export async function bulkDelete(req: Request, res: Response) {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const result = await service.bulkDeleteVenuesWithoutEvents(ids);
+    const skipNote =
+      result.skippedCount > 0
+        ? ` Skipped ${result.skippedCount} venue(s) that have events.`
+        : "";
+    return res.status(200).json({
+      success: true,
+      ...result,
+      message: `Deleted ${result.deletedCount} venue(s).${skipNote}`,
+    });
+  } catch (e: any) {
+    if (e?.message?.includes("required")) return sendError(res, 400, e.message);
+    return sendError(res, 500, "Failed to delete venues", e?.message);
+  }
+}
+
 export async function remove(req: Request, res: Response) {
   try {
     const result = await service.deleteVenue(req.params.id);
