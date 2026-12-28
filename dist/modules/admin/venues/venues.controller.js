@@ -38,6 +38,7 @@ exports.getById = getById;
 exports.create = create;
 exports.update = update;
 exports.bulkApprove = bulkApprove;
+exports.bulkDelete = bulkDelete;
 exports.remove = remove;
 exports.importBulk = importBulk;
 exports.sendAccountEmail = sendAccountEmail;
@@ -109,6 +110,25 @@ async function bulkApprove(req, res) {
         if (e?.message?.includes("required"))
             return (0, admin_response_1.sendError)(res, 400, e.message);
         return (0, admin_response_1.sendError)(res, 500, "Failed to approve venues", e?.message);
+    }
+}
+async function bulkDelete(req, res) {
+    try {
+        const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+        const result = await service.bulkDeleteVenuesWithoutEvents(ids);
+        const skipNote = result.skippedCount > 0
+            ? ` Skipped ${result.skippedCount} venue(s) that have events.`
+            : "";
+        return res.status(200).json({
+            success: true,
+            ...result,
+            message: `Deleted ${result.deletedCount} venue(s).${skipNote}`,
+        });
+    }
+    catch (e) {
+        if (e?.message?.includes("required"))
+            return (0, admin_response_1.sendError)(res, 400, e.message);
+        return (0, admin_response_1.sendError)(res, 500, "Failed to delete venues", e?.message);
     }
 }
 async function remove(req, res) {
